@@ -524,6 +524,18 @@ vidPlayFrame = Frame(videoPlayer)
 vidPlayFrame.pack(expand=True, fill="both")
 
 def PlayVid(VideoDir, IsArgv, IsPaused=False, IsMidJoined=False):
+    global _url_load_job, _url_load_token
+
+    _url_load_token = globals().get("_url_load_token", 0) + 1
+    load_token = _url_load_token
+
+    if "_url_load_job" in globals() and _url_load_job is not None:
+        try:
+            videoPlayer.after_cancel(_url_load_job)
+        except Exception:
+            pass
+        _url_load_job = None
+
     if IsMidJoined:
         _send_json({"action": "loaded", "room": room_id})
     videoPlayer.maxsize(10000, 10000)
@@ -536,36 +548,53 @@ def PlayVid(VideoDir, IsArgv, IsPaused=False, IsMidJoined=False):
         for vid in dirVidsTemp:
             dirVids.append(vidDir +'/'+ vid)
         vidIndex = dirVids.index(VideoDir)
-    
+
     media = player.media_new(VideoDir)
     media_player.set_media(media)
     media_player.play()
     media_player.set_hwnd(vidPlayFrame.winfo_id())
     media_player.audio_set_volume(volumecurrent)
-    seekbar.configure(to=movielength())
     pauseb.configure(text="❚❚")
-    videoPlayer.title(f"BPG Video Player | Video ---> {videoName}")
-    timelabel.configure(text=msToCleanTime(media_player.get_length()))
-    if IsMidJoined:
-        while media_player.get_time() < 10:
-                    continue
-        if IsPaused:
-            pauseMovie('self')
-        seekbar.configure(to=movielength())
-        timelabel.configure(text=msToCleanTime(media_player.get_length()))
-        return
-    if joined_room or IsPaused:
-        while media_player.get_time() < 10:
-            continue
-        pauseMovie('self')
-        seekbar.configure(to=movielength())
-        timelabel.configure(text=msToCleanTime(media_player.get_length()))
-        _send_json({"action": "loaded", "room": room_id})
-    else:
-        while media_player.get_time() < 10:
-            continue
-        seekbar.configure(to=movielength())
-        timelabel.configure(text=msToCleanTime(media_player.get_length()))
+    videoPlayer.title(f"BPG Video Player | Loading ---> {videoName}")
+
+    pause_when_ready = bool(joined_room or IsPaused)
+    send_loaded_when_ready = bool(joined_room or IsMidJoined)
+
+    def _finish_media_load(poll_count=0):
+        global _url_load_job
+
+        if globals().get("_url_load_token") != load_token:
+            return
+
+        try:
+            current_time = media_player.get_time()
+            media_length = media_player.get_length()
+        except Exception:
+            current_time = -1
+            media_length = -1
+
+        ready = current_time >= 10 or (media_length > 0 and current_time >= 0)
+        timed_out = poll_count >= 300  # 300 * 50 ms = 15 seconds
+
+        if ready or timed_out:
+            _url_load_job = None
+            try:
+                seekbar.configure(to=max(media_length, 1))
+                timelabel.configure(text=msToCleanTime(max(media_length, 0)))
+                videoPlayer.title(f"BPG Video Player | Video ---> {videoName}")
+                if pause_when_ready:
+                    pauseMovie('self')
+                if send_loaded_when_ready:
+                    _send_json({"action": "loaded", "room": room_id})
+            except tk.TclError:
+                pass
+            return
+
+        _url_load_job = videoPlayer.after(
+            50, lambda: _finish_media_load(poll_count + 1)
+        )
+
+    _finish_media_load()
 def openFolder(self):
     global media
     global dirVids
@@ -1498,7 +1527,7 @@ def _do_leave():
     global room_id
     room_id = 000000
     _send_json({"action": "leave"})
-
+    _set_left()
 
 host = "0.0.0.0"
 def connect_ws(event):
@@ -1523,6 +1552,7 @@ def connect_ws(event):
             s.close()
         except Exception as e:
             showerror("WS Connect Failed", f"Could not connect to ws server at {host}:{port}.\n{e}")
+            host = "0.0.0.0"
             return
 
         ws_thread = threading.Thread(target=_start_ws, args=(url,), daemon=True)
@@ -1761,4 +1791,19 @@ if len(sys.argv) > 1:
         else:
             PlayVid(arg, True)
 progress()
+
+def on_app_close():
+    if joined_room:
+        _do_leave()
+
+    if ws_app:
+        try:
+            ws_app.close()
+        except Exception:
+            pass
+
+    videoPlayer.destroy()
+
+videoPlayer.protocol("WM_DELETE_WINDOW", on_app_close)
+
 videoPlayer.mainloop()
